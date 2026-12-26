@@ -19,6 +19,8 @@ pub struct Stats {
     pub stop: AtomicBool,
     pub underrun: AtomicU32,
     pub overrun: AtomicU32,
+    pub trims: AtomicU32,
+    pub trimmed: AtomicU32,
     pub discont: AtomicU32,
     pub blocks: AtomicU64,
     pub dsp_ns: AtomicU64,
@@ -112,7 +114,7 @@ fn capture(s: Stream, mut conv: Converter, mut sinks: Vec<SafeSink>, input: Inpu
         // 起動直後の1秒は集計から外す
         if !warm && now() - begin > 10_000_000 {
             warm = true;
-            st.underrun.store(0, Relaxed); st.overrun.store(0, Relaxed); st.discont.store(0, Relaxed);
+            st.underrun.store(0, Relaxed); st.overrun.store(0, Relaxed); st.trims.store(0, Relaxed); st.trimmed.store(0, Relaxed); st.discont.store(0, Relaxed);
             st.dsp_ns.store(0, Relaxed); st.dsp_max_ns.store(0, Relaxed); st.blocks.store(0, Relaxed);
         }
         unsafe {
@@ -151,29 +153,85 @@ fn render(s: Stream, mut rx: Consumer<f32>, fill: u32, cushion: usize, st: &Stat
     let r: IAudioRenderClient = unsafe { s.client.GetService()? };
     let target = (s.period * fill).min(s.buffer);
     unsafe { r.GetBuffer(target)?; r.ReleaseBuffer(target, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?; }
+    let mut tmp = vec![0.0f32; SR];
+    let (mut run, mut low, mut seen) = (false, usize::MAX, 0usize);
     s.start()?;
-    let mut run = false;
     while !st.stop.load(Relaxed) {
         if !s.wait(200) { continue; }
         unsafe {
-            let n = target.saturating_sub(s.client.GetCurrentPadding()?);
+            let n = target.saturating_sub(s.client.GetCurrentPadding()?) as usize;
             if n == 0 { continue; }
-            if !run && rx.slots() >= cushion + n as usize {
+            if !run && rx.slots() >= cushion + n {
                 // 始める時点の余分を捨て、待ち合わせの長さをそろえる
-                while rx.slots() > cushion + n as usize { let _ = rx.pop(); }
+                while rx.slots() > cushion + n { let _ = rx.pop(); }
                 run = true;
             }
-            let out = std::slice::from_raw_parts_mut(r.GetBuffer(n)? as *mut f32, n as usize * s.ch);
+            // 直近0.3秒でずっと余っていた分は遅延になるだけなので、つなぎ目をぼかして捨てる
+            let mut drop = 0;
+            if seen >= SR * 3 / 10 {
+                if low != usize::MAX && low > cushion + 96 {
+                    drop = (low - cushion).min(tmp.len() - n).min(rx.slots().saturating_sub(n));
+                    st.trims.fetch_add(1, Relaxed);
+                    st.trimmed.fetch_add(drop as u32, Relaxed);
+                }
+                (low, seen) = (usize::MAX, 0);
+            }
+            let out = std::slice::from_raw_parts_mut(r.GetBuffer(n as u32)? as *mut f32, n * s.ch);
             let mut miss = false;
-            for f in out.chunks_exact_mut(s.ch) {
-                let v = if run { rx.pop().unwrap_or_else(|_| { miss = true; 0.0 }) } else { 0.0 };
+            for v in &mut tmp[..n + drop] { *v = if run { rx.pop().unwrap_or_else(|_| { miss = true; 0.0 }) } else { 0.0 }; }
+            let fade = n.min(240);
+            for (i, f) in out.chunks_exact_mut(s.ch).enumerate() {
+                let w = if drop == 0 || i >= fade { 1.0 } else { i as f32 / fade as f32 };
+                let v = tmp[i + drop] * w + tmp[i] * (1.0 - w);
                 for (c, o) in f.iter_mut().enumerate() { *o = if c < 2 { v } else { 0.0 }; }
             }
-            r.ReleaseBuffer(n, 0)?;
+            r.ReleaseBuffer(n as u32, 0)?;
+            low = low.min(rx.slots());
+            seen += n;
             if miss { st.underrun.fetch_add(1, Relaxed); }
         }
     }
     Ok(())
+}
+
+/// ケーブルだけの遅延を測るため、出力側で直接合成音を作る。silent なら無音を出し続ける(見張り役)
+pub struct Direct { pub st: Arc<Stats>, th: JoinHandle<()> }
+impl Direct {
+    pub fn start(d: &Dev, mode: Mode, gap: usize, silent: bool) -> Result<Self> {
+        let s = Stream::open(d, &mode)?;
+        let st = Arc::new(Stats::default());
+        *st.note.lock().unwrap() = format!("出力 {:.1}ms周期", s.period_ms());
+        let s2 = st.clone();
+        let th = std::thread::spawn(move || {
+            init_com();
+            pro_audio();
+            let f = || -> Result<()> { unsafe {
+                let r: IAudioRenderClient = s.client.GetService()?;
+                let mut g = Gen::new(Input::Bursts { gap, ms: 60 });
+                let mut sent = Vec::with_capacity(4096);
+                let mut b = vec![0.0f32; 9600];
+                r.GetBuffer(s.period)?;
+                r.ReleaseBuffer(s.period, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+                s.start()?;
+                while !s2.stop.load(Relaxed) {
+                    if !s.wait(200) { continue; }
+                    let n = s.period.saturating_sub(s.client.GetCurrentPadding()?) as usize;
+                    if n == 0 { continue; }
+                    b[..n].fill(0.0);
+                    if !silent { g.fill(&mut b[..n], now(), &mut sent); }
+                    let out = std::slice::from_raw_parts_mut(r.GetBuffer(n as u32)? as *mut f32, n * s.ch);
+                    for (f, v) in out.chunks_exact_mut(s.ch).zip(&b) { for (c, o) in f.iter_mut().enumerate() { *o = if c < 2 { *v } else { 0.0 }; } }
+                    r.ReleaseBuffer(n as u32, 0)?;
+                    s2.nsent.store(sent.len() as u32, Relaxed);
+                }
+                *s2.sent.lock().unwrap() = sent;
+                Ok(())
+            } };
+            if let Err(e) = f() { eprintln!("出力エラー: {e}"); s2.stop.store(true, Relaxed); }
+        });
+        Ok(Self { st, th })
+    }
+    pub fn stop(self) -> Arc<Stats> { self.st.stop.store(true, Relaxed); let _ = self.th.join(); self.st }
 }
 
 pub struct Recorder { stop: Arc<AtomicBool>, th: JoinHandle<Tape>, pub period_ms: f64 }

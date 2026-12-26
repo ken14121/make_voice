@@ -66,7 +66,7 @@ fn latency(s: &Set, mode: Mode, algo: Option<Algo>, count: usize) -> Result<(Dis
     let secs = GAP * (count + 4) / SR + 2;
     let rec = Recorder::start(&s.cout, Mode { raw: false, ..mode }, secs)?;
     let e = Engine::start(Cfg { mic: s.mic.clone(), outs: vec![s.cin.clone()], mode, fill: 1, cushion: SR * 5 / 1000, input: Input::Bursts { gap: GAP, ms: 60 } }, conv)?;
-    wait_sent(&e, count + 3, GAP);
+    wait_sent(&e.st, count + 3, GAP);
     let st = e.stop();
     let rp = rec.period_ms;
     let t = rec.stop();
@@ -74,14 +74,14 @@ fn latency(s: &Set, mode: Mode, algo: Option<Algo>, count: usize) -> Result<(Dis
     let (dv, ar) = measure::delays(&t, &sent[2.min(sent.len())..], GAP, 60);
     if std::env::var_os("SPIKE_DEBUG").is_some() { eprintln!("sent {} tape {:.2}s packets {} first {:?} ar {ar:.1?}", sent.len(), t.x.len() as f64 / SR as f64, t.pk.len(), sent.first().map(|s| (s - t.pk[0].2) / 10000)); }
     let b = st.blocks.load(Relaxed).max(1);
-    let info = format!("{} / 受け側 {rp:.1}ms周期 | {:.3} / {:.3} | {} | {}", st.note.lock().unwrap(), st.dsp_ns.load(Relaxed) as f64 / b as f64 / 1e6, st.dsp_max_ns.load(Relaxed) as f64 / 1e6, st.underrun.load(Relaxed), st.discont.load(Relaxed));
+    let info = format!("{} / 受け側 {rp:.1}ms周期 | {:.3} / {:.3} | {} | {} | {}回 {:.0}ms", st.note.lock().unwrap(), st.dsp_ns.load(Relaxed) as f64 / b as f64 / 1e6, st.dsp_max_ns.load(Relaxed) as f64 / 1e6, st.underrun.load(Relaxed), st.discont.load(Relaxed), st.trims.load(Relaxed), st.trimmed.load(Relaxed) as f64 / 48.0);
     Ok((dist(dv), dist(ar), info))
 }
 
 /// 合成音を n 回送り終え、最後の音が届くまで待つ
-fn wait_sent(e: &Engine, n: usize, gap: usize) {
+fn wait_sent(st: &Stats, n: usize, gap: usize) {
     let end = now() + ((n * gap / SR + 8) as i64) * 10_000_000;
-    while (e.st.nsent.load(Relaxed) as usize) < n && now() < end && !e.st.stop.load(Relaxed) { sleep(Duration::from_millis(20)); }
+    while (st.nsent.load(Relaxed) as usize) < n && now() < end && !st.stop.load(Relaxed) { sleep(Duration::from_millis(20)); }
     sleep(Duration::from_millis(400));
 }
 
@@ -119,16 +119,20 @@ fn kid(a: &Args, cmd: &str) -> std::io::Result<Kid> {
     Ok(Kid(c.spawn()?))
 }
 
-/// 音を出している最中に強制終了し、その後に音が残らないか調べる
-fn kill_test(a: &Args, s: &Set, times: usize) -> std::result::Result<Vec<(f64, f32)>, String> {
-    let mut v = vec![];
-    for _ in 0..times {
+/// 音を出している最中に強制終了し、その後に音が残らないか調べる。
+/// guard: 別プロセスが同じケーブルへ無音を出し続けている状態で試す
+fn kill_test(a: &Args, s: &Set, times: usize, guard: bool) -> std::result::Result<(Vec<(f64, f32)>, String), String> {
+    let (mut v, mut log) = (vec![], String::new());
+    let _g = if guard { Some(Direct::start(&s.cin, STD, GAP, true).map_err(|e| explain(&e))?) } else { None };
+    for n in 0..times {
         let mut k = kid(a, "child-tone").map_err(|e| e.to_string())?;
         sleep(Duration::from_millis(2500));
         let rec = Recorder::start(&s.cout, STD, 5).map_err(|e| explain(&e))?;
         sleep(Duration::from_millis(1000));
         let t = now();
         k.0.kill().map_err(|e| e.to_string())?;
+        let _ = k.0.wait();
+        let dead = (now() - t) as f64 / 1e4;
         sleep(Duration::from_millis(1800));
         let tape = rec.stop();
         let i = tape.index_at(t);
@@ -138,6 +142,25 @@ fn kill_test(a: &Args, s: &Set, times: usize) -> std::result::Result<Vec<(f64, f
         let ms = if end == 0 { 0.0 } else { (tape.time((i + end - 1) as f64).1 - t) as f64 / 1e4 };
         let late = (SR * 3 / 10).min(tail.len());
         v.push((ms, tail[late..].iter().fold(0.0f32, |a, b| a.max(b.abs()))));
+        // 100msごとの音量。残った音の形から原因を推定する
+        let env: Vec<String> = tail.chunks(4800).take(12).map(|c| format!("{:.2}", rms(c))).collect();
+        let _ = writeln!(log, "  - {}回目: 無音まで{ms:.0}ms、プロセス終了まで{dead:.0}ms、100msごとの音量 {}", n + 1, env.join(" "));
+    }
+    Ok((v, log))
+}
+
+/// ケーブル単体(出力の書き込み → 仮想マイクからの受け取り)を、開き直しながら測る
+fn cable_only(s: &Set, mode: Mode, opens: usize, count: usize) -> Result<Vec<f64>> {
+    let mut v = vec![];
+    for _ in 0..opens {
+        let rec = Recorder::start(&s.cout, Mode { raw: false, ..mode }, 10)?;
+        let d = Direct::start(&s.cin, mode, GAP, false)?;
+        wait_sent(&d.st, count + 2, GAP);
+        let st = d.stop();
+        let t = rec.stop();
+        let sent = st.sent.lock().unwrap().clone();
+        let x = dist(measure::delays(&t, &sent[1.min(sent.len())..], GAP, 60).1);
+        if x.n > 0 { v.push(x.p50); }
     }
     Ok(v)
 }
@@ -185,7 +208,7 @@ pub fn auto(a: &Args) -> std::result::Result<(), String> {
     let s = devices(a)?;
     let mut r = format!("# 測定結果: {label}\n\n{}- 方法: マイクの音を合成音に置き換え、仮想マイク側で録音して時間差を計算(声は録音しない)\n- ピッチ変換は+3半音\n\n## 機器\n\n{}\n", sys_info(), device_report(&s));
     say(&r);
-    r += "## 遅延(マイクで音を受けた時刻から、仮想マイクから受け取るまで)\n\n| 設定 | 回数 | 中央値 | 95% | 最大 | 参考:機器時刻での中央値 | 周期 | DSP平均/最大ms | 出力不足 | 入力抜け |\n|---|---:|---:|---:|---:|---:|---|---:|---:|---:|\n";
+    r += "## 遅延(マイクで音を受けた時刻から、仮想マイクから受け取るまで)\n\n| 設定 | 回数 | 中央値 | 95% | 最大 | 参考:機器時刻での中央値 | 周期 | DSP平均/最大ms | 出力不足 | 入力抜け | 余分の調整 |\n|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|\n";
     let cases = [("変換なし・標準・加工あり入力", STD, None), ("変換なし・標準", STD_RAW, None), ("変換なし・短周期", LOW_RAW, None), ("PSOLA・標準", STD_RAW, Some(Algo::Psola)), ("PSOLA・短周期", LOW_RAW, Some(Algo::Psola)), ("Stretch30・短周期", LOW_RAW, Some(Algo::Stretch30))];
     for (i, (n, m, g)) in cases.into_iter().enumerate() {
         if !want("latency") { continue; }
@@ -195,6 +218,15 @@ pub fn auto(a: &Args) -> std::result::Result<(), String> {
         match latency(&s, m, g, count) {
             Ok((d, w, info)) => { let _ = writeln!(r, "| {n} | {} | **{:.1}ms** | {:.1} | {:.1} | {:.1} | {info} |", w.n, w.p50, w.p95, w.max, d.p50); say(&format!("    中央値 {:.1}ms(最小 {:.1} / 最大 {:.1}、{}回)", w.p50, w.min, w.max, w.n)); }
             Err(e) => { let e = explain(&e); let _ = writeln!(r, "| {n} | 失敗: {e} |"); say(&format!("    失敗: {e}")); }
+        }
+    }
+    if want("cable") {
+        r += "\n## 仮想ケーブル単体の遅延(毎回開き直して測定)\n\n| 出力の周期 | 各回の中央値 |\n|---|---|\n";
+        for (n, m) in [("標準", STD), ("短周期", LOW_RAW)] {
+            say(&format!("ケーブル単体: {n} …約20秒"));
+            let t = match cable_only(&s, m, 5, 4) { Ok(v) => v.iter().map(|x| format!("{x:.1}ms")).collect::<Vec<_>>().join(" / "), Err(e) => explain(&e) };
+            let _ = writeln!(r, "| {n} | {t} |");
+            say(&format!("    {t}"));
         }
     }
     r += "\n## 音切れ(正弦波を連続で流す)\n\n| 設定 | 秒数 | 波形の乱れ | 出力不足 | 入力抜け |\n|---|---:|---:|---:|---:|\n";
@@ -207,15 +239,21 @@ pub fn auto(a: &Args) -> std::result::Result<(), String> {
         }
     }
     r += "\n## 強制終了したときの動作\n\n";
-    if want("kill") { say("強制終了の試験 …約1分"); match kill_test(a, &s, a.num("--kills", 10.0) as usize) {
-        Ok(v) => {
-            let bad = v.iter().filter(|x| x.1 > 1e-3).count();
-            let d = dist(v.iter().map(|x| x.0).collect());
-            let _ = writeln!(r, "- {}回中、0.3秒以降に音が残った回数: **{bad}回**\n- 無音になるまで: 中央値 {:.0}ms、最大 {:.0}ms", v.len(), d.p50, d.max);
-            say(&format!("    残った回数 {bad}、無音まで最大 {:.0}ms", d.max));
+    if want("kill") {
+        say("強制終了の試験 …約1分30秒");
+        for (n, g, c) in [("本体だけ", false, a.num("--kills", 10.0) as usize), ("見張り役が無音を出し続ける場合", true, a.num("--kills", 10.0) as usize)] {
+            let _ = writeln!(r, "### {n}\n");
+            match kill_test(a, &s, c, g) {
+                Ok((v, log)) => {
+                    let bad = v.iter().filter(|x| x.1 > 1e-3).count();
+                    let d = dist(v.iter().map(|x| x.0).collect());
+                    let _ = writeln!(r, "- {}回中、0.3秒以降に音が残った回数: **{bad}回**\n- 無音になるまで: 中央値 {:.0}ms、最大 {:.0}ms\n{log}", v.len(), d.p50, d.max);
+                    say(&format!("    {n}: 残った回数 {bad}、無音まで最大 {:.0}ms", d.max));
+                }
+                Err(e) => { let _ = writeln!(r, "- 失敗: {e}\n"); say(&format!("    失敗: {e}")); }
+            }
         }
-        Err(e) => { let _ = writeln!(r, "- 失敗: {e}"); say(&format!("    失敗: {e}")); }
-    } }
+    }
     let t = session_test(a, &s);
     let _ = writeln!(r, "\n## 物理マイクを使用中のアプリの検出\n\n- {t}");
     let f = format!("result-{label}.md");
@@ -292,7 +330,7 @@ pub fn external(a: &Args) -> std::result::Result<(), String> {
     let n = 40;
     let rec = Recorder::start(&out, Mode { low: false, raw: false, loopback: true }, n + 5).map_err(|e| e.to_string())?;
     let e = Engine::start(Cfg { mic: s.mic, outs: vec![s.cin], mode: STD_RAW, fill: 1, cushion: 240, input: Input::Bursts { gap, ms: 300 } }, Converter::with(Source::TestTone)).map_err(|e| e.to_string())?;
-    wait_sent(&e, n + 4, gap);
+    wait_sent(&e.st, n + 4, gap);
     let st = e.stop();
     let t = rec.stop();
     let sent = st.sent.lock().unwrap().clone();
