@@ -16,10 +16,10 @@ Voxloom 技術検証プログラム(フェーズ3)
 
 ■ 順番(ダブルクリックで実行)
 1_check.bat         機器の確認(数秒)
-2_auto_default.bat  自動測定・VB-CABLEの既定設定(約7分)
+2_auto_default.bat  自動測定・VB-CABLEの既定設定(約9分)
    ここで VB-CABLE のコントロールパネル(VBCABLE_ControlPanel.exe)を管理者として開き、
    Latency を 1536 に変える。元の値(7168)は控えておく。
-3_auto_1536.bat     自動測定・1536設定(約7分)
+3_auto_1536.bat     自動測定・1536設定(約9分)
 4_listen.bat        自分の声で聴き比べ(約1分)
 5_live.bat          通話アプリで試す(入力を CABLE Output にする)
 6_hotkey.bat        ゲームを前面にして、ホットキーが効くか試す
