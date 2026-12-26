@@ -105,8 +105,16 @@ fn capture(s: Stream, mut conv: Converter, mut sinks: Vec<SafeSink>, input: Inpu
     let mut sent = Vec::with_capacity(4096);
     let mut buf = vec![0.0f32; 9600];
     s.start()?;
+    let begin = now();
+    let mut warm = false;
     while !st.stop.load(Relaxed) {
         if !s.wait(200) { continue; }
+        // 起動直後の1秒は集計から外す
+        if !warm && now() - begin > 10_000_000 {
+            warm = true;
+            st.underrun.store(0, Relaxed); st.overrun.store(0, Relaxed); st.discont.store(0, Relaxed);
+            st.dsp_ns.store(0, Relaxed); st.dsp_max_ns.store(0, Relaxed); st.blocks.store(0, Relaxed);
+        }
         unsafe {
             while cap.GetNextPacketSize()? > 0 {
                 let (mut p, mut n, mut fl, mut qpc) = (std::ptr::null_mut(), 0u32, 0u32, 0u64);

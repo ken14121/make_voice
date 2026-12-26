@@ -63,5 +63,17 @@ jobs:
         continue-on-error: true
         run: |
           ./pkg/voxloom-spike.exe devices --mic "CABLE Output"
-          ./pkg/voxloom-spike.exe auto --mic "CABLE Output" --label ci --count 40 --secs 10 --kills 5
-          Get-Content result-ci.md -Encoding utf8
+          ./pkg/voxloom-spike.exe auto --mic "CABLE Output" --label ci-7168 --count 30 --secs 10 --kills 5 | Out-Null
+          Get-Content result-ci-7168.md -Encoding utf8
+      - name: Run with smaller VB-CABLE latency
+        continue-on-error: true
+        run: |
+          foreach ($n in 2048, 1536, 1024) {
+            Set-ItemProperty HKLM:\SOFTWARE\VB-Audio\Cable -Name VBAudioCableWDM_Latency -Value $n
+            $d = Get-PnpDevice -Class MEDIA | Where-Object FriendlyName -like '*VB-Audio*'
+            $d | Disable-PnpDevice -Confirm:$false; Start-Sleep 2; $d | Enable-PnpDevice -Confirm:$false; Start-Sleep 5
+            ./pkg/voxloom-spike.exe auto --mic "CABLE Output" --label ci-$n --only latency --count 25 | Out-Null
+            Get-Content result-ci-$n.md -Encoding utf8 | Select-String '中央値|ms \*\*|\*\*|失敗' | ForEach-Object Line
+            ./pkg/voxloom-spike.exe auto --mic "CABLE Output" --label ci-$n-d --only dropout --secs 15 | Out-Null
+            Get-Content result-ci-$n-d.md -Encoding utf8 | Select-String '周期 \| 15' | ForEach-Object Line
+          }
