@@ -1,7 +1,7 @@
 # ライセンス台帳
 
 - 確認日:2026-12-26
-- 状態:承認待ち。版は確認時点の最新で、採用時に固定して再確認する
+- 状態:**承認済み(2026-12-26)**。版は確認時点の最新で、採用時に固定して再確認する
 - 本書は技術者による整理で、法律相談ではない。有償配布の前に専門家の確認を勧める
 
 ## 1. 方針
@@ -18,9 +18,9 @@
 | 保留 | 追加の確認が必要。それまで組み込まない |
 | 不採用 | 使わない |
 
-## 2. 承認が必要なもの
+## 2. 個別に承認を取るもの
 
-### 2.1 MPL-2.0の5部品
+### 2.1 MPL-2.0の5部品 → 承認済み(2026-12-26、改変しない条件)
 
 Tauri 2を使うと、次の5部品が自動的に含まれる(依存関係を解決して確認)。
 
@@ -34,7 +34,7 @@ Tauri 2を使うと、次の5部品が自動的に含まれる(依存関係を�
 
 - **影響:** 公開義務は、その部品のファイルを改変した場合の該当ファイルに限られる。本アプリのコードを公開する義務は生じず、有償配布もできる。
 - **義務:** ライセンスの表示と、部品のソースの入手先の案内。
-- **推奨:** 改変せずに使う条件で承認。避けるには、Tauri自体をやめる必要がある。
+- 避けるには、Tauri自体をやめる必要がある。改変が必要になったら、改めて承認を取る。
 - 原文:https://www.mozilla.org/en-US/MPL/2.0/
 
 ### 2.2 Beatriceの推論ライブラリ
@@ -49,7 +49,7 @@ Tauri 2を使うと、次の5部品が自動的に含まれる(依存関係を�
 
 | 名称 | 版 | 用途 | ライセンス | 商用 | 再配布 | 表記 | 採否 | 原文 |
 |---|---|---|---|---|---|---|---|---|
-| Tauri | 2.13.1 | 画面の土台 | Apache-2.0 / MIT | 可 | 可 | 要 | 採用(2.1の承認後) | https://github.com/tauri-apps/tauri |
+| Tauri | 2.13.1 | 画面の土台 | Apache-2.0 / MIT | 可 | 可 | 要 | 採用 | https://github.com/tauri-apps/tauri |
 | tauri-plugin-single-instance | 2.5.5 | 二重起動の防止 | Apache-2.0 / MIT | 可 | 可 | 要 | 採用 | https://github.com/tauri-apps/plugins-workspace |
 | Svelte | 5.63.0 | 画面 | MIT | 可 | 可 | 要 | 採用 | https://github.com/sveltejs/svelte |
 | TypeScript | 7.1.2 | 開発のみ | Apache-2.0 | 可 | 配布せず | 不要 | 採用 | https://github.com/microsoft/TypeScript |
@@ -58,7 +58,10 @@ Tauri 2を使うと、次の5部品が自動的に含まれる(依存関係を�
 | wasapi | 0.28.0 | 音声入出力 | MIT | 可 | 可 | 要 | 採用 | https://github.com/HEnquist/wasapi-rs |
 | Signalsmith Stretch | 1.3.2 | ピッチ変換の候補 | MIT | 可 | 可 | 要 | 採用(比較対象) | https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/main/LICENSE.txt |
 | Signalsmith Linear | 確認時の最新 | 上の計算部品 | MIT | 可 | 可 | 要 | 採用 | https://github.com/Signalsmith-Audio/linear/blob/main/LICENSE.txt |
-| signalsmith-stretch(Rust用) | 0.1.3 | 上の呼び出し | MIT | 可 | 可 | 要 | 採用 | https://github.com/colinmarc/signalsmith-stretch-rs |
+| signalsmith-stretch(Rust用) | 0.1.3 | 上の呼び出し | MIT | 可 | 可 | 要 | 不使用(自作の窓口で代替) | https://github.com/colinmarc/signalsmith-stretch-rs |
+| cc | 1系 | C++のビルド | MIT / Apache-2.0 | 可 | 配布せず | 不要 | 採用 | https://github.com/rust-lang/cc-rs |
+| Microsoft C++ 実行時ライブラリ | Visual Studio付属 | 実行に必要 | Microsoft独自 | 可(要確認) | 要確認 | ― | 検証用に使用。製品配布前に再配布条件の原文を確認 | https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution |
+| GCC実行時ライブラリ | ― | MinGWでのビルド時のみ | GPL-3.0(例外条項つき) | ― | ― | ― | **配布物に含めない**。開発中の動作確認だけに使う | https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html |
 | rubato | 5.1.1 | サンプルレート変換 | MIT / Apache-2.0 | 可 | 可 | 要 | 採用 | https://github.com/HEnquist/rubato |
 | realfft | 3.5.1 | 周波数解析 | MIT | 可 | 可 | 要 | 採用 | https://github.com/HEnquist/realfft |
 | nnnoiseless | 0.5.2 | ノイズ抑制(RNNoise系) | BSD-3-Clause | 可 | 可 | 要 | 採用 | https://github.com/jneem/nnnoiseless/blob/HEAD/COPYING |
@@ -125,7 +128,16 @@ Tauri 2を使うと、次の5部品が自動的に含まれる(依存関係を�
 | 旧版(2.0.0-alpha/beta)のPython API | 「営利目的の使用を禁ずる」「再配布等、著作権法で定められた範囲を超えて利用する場合は、事前に許諾を得る必要がある」 |
 
 - **読み取れること:** 他のアプリが許諾を得た前例がある。個人が自分のPCで試すだけなら許諾が不要とも読めるが、現行版について明確な記載はなく、断定できない。
-- **方針:** 許諾が取れたら採用する第一候補。返答が来るまで、ダウンロードも組み込みもしない。
+- **依頼者の調査:** 「個人のPC内での利用は自由」とのこと(出典URLは未記録)。上の「各国の法で認められた範囲」という文面とは矛盾しない。
+- **方針:** 許諾が取れたら採用する第一候補。返答が来るまでは次のとおりとする。
+
+| 行為 | 扱い |
+|---|---|
+| 依頼者が公式の配布物を自分のPCで使い、遅延や音質を試す | 行う |
+| 依頼者のPC内だけで、本アプリの試作に組み込む | 依頼者の判断で可。推論ライブラリは依頼者が公式の場所から入手する |
+| 推論ライブラリやモデルをGitHubに置く、自動ビルドに含める | **行わない**(リポジトリは公開されており、再配布になるため) |
+| 組み込んだアプリを他人に渡す、公開する、販売する | **行わない**(許諾が必要) |
+
 - 前例の許諾はbeatrice-clientだけのもので、本アプリには及ばない。
 
 出典:
@@ -169,7 +181,6 @@ https://huggingface.co/wok000/vcclient_model/blob/main/beatrice_v2_beta/readme.m
 
 | 項目 | いつまでに |
 |---|---|
-| MPL-2.0の承認 | フェーズ3の開始前 |
 | Beatriceの許諾 | フェーズ5の開始前 |
 | ContentVec、`hubert_base`の出所と学習データ | フェーズ5の開始前 |
 | DirectML、CUDAの条件 | フェーズ5の開始前 |

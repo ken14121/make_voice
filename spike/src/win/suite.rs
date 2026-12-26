@@ -38,7 +38,7 @@ fn dist(mut v: Vec<f64>) -> Dist {
 fn sys_info() -> String {
     let reg = |k: &str, v: &str| -> String {
         let o = Command::new("reg").args(["query", k, "/v", v]).output();
-        o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find(|l| l.contains(v)).and_then(|l| l.split("    ").last().map(|s| s.trim().to_string()))).unwrap_or("不明".into())
+        o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find(|l| l.contains(v)).and_then(|l| l.split("REG_SZ").nth(1).map(|s| s.trim().to_string()))).unwrap_or("不明".into())
     };
     let nt = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     format!("- CPU: {}\n- Windows: {} (ビルド {})\n", reg(r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString"), reg(nt, "DisplayVersion"), reg(nt, "CurrentBuild"))
@@ -125,7 +125,7 @@ fn kill_test(a: &Args, s: &Set, times: usize) -> std::result::Result<Vec<(f64, f
     for _ in 0..times {
         let mut k = kid(a, "child-tone").map_err(|e| e.to_string())?;
         sleep(Duration::from_millis(2500));
-        let rec = Recorder::start(&s.cout, STD, 5).map_err(|e| e.to_string())?;
+        let rec = Recorder::start(&s.cout, STD, 5).map_err(|e| explain(&e))?;
         sleep(Duration::from_millis(1000));
         let t = now();
         k.0.kill().map_err(|e| e.to_string())?;
@@ -167,6 +167,16 @@ pub fn child(a: &Args, tone: bool) -> i32 {
 
 fn say(s: &str) { println!("{s}"); let _ = std::io::stdout().flush(); }
 
+/// よくある失敗に、対処を添える
+fn explain(e: &Error) -> String {
+    match e.code().0 as u32 {
+        0x8007_0005 => "マイクの使用が許可されていません。設定 → プライバシーとセキュリティ → マイク で「マイクへのアクセス」と「デスクトップ アプリにマイクへのアクセスを許可する」をオンにしてください".into(),
+        0x8889_000A => "別のアプリが機器を独占しています。そのアプリを終了してください".into(),
+        0x8889_0004 => "機器が取り外されたか、設定が変わりました".into(),
+        _ => e.to_string(),
+    }
+}
+
 pub fn auto(a: &Args) -> std::result::Result<(), String> {
     let label = a.get("--label").unwrap_or("測定");
     let count = a.num("--count", 100.0) as usize;
@@ -184,7 +194,7 @@ pub fn auto(a: &Args) -> std::result::Result<(), String> {
         say(&format!("[{}/{}] 遅延: {n} …約{}秒", i + 1, cases.len(), GAP * (count + 2) / SR + 1));
         match latency(&s, m, g, count) {
             Ok((d, w, info)) => { let _ = writeln!(r, "| {n} | {} | **{:.1}ms** | {:.1} | {:.1} | {:.1} | {info} |", w.n, w.p50, w.p95, w.max, d.p50); say(&format!("    中央値 {:.1}ms(最小 {:.1} / 最大 {:.1}、{}回)", w.p50, w.min, w.max, w.n)); }
-            Err(e) => { let _ = writeln!(r, "| {n} | 失敗: {e} |"); say(&format!("    失敗: {e}")); }
+            Err(e) => { let e = explain(&e); let _ = writeln!(r, "| {n} | 失敗: {e} |"); say(&format!("    失敗: {e}")); }
         }
     }
     r += "\n## 音切れ(正弦波を連続で流す)\n\n| 設定 | 秒数 | 波形の乱れ | 出力不足 | 入力抜け |\n|---|---:|---:|---:|---:|\n";
@@ -193,7 +203,7 @@ pub fn auto(a: &Args) -> std::result::Result<(), String> {
         say(&format!("音切れ: {n} …{secs}秒"));
         match dropout(&s, m, f, secs) {
             Ok((g, u, d)) => { let g = if g == usize::MAX { "音が届かず".into() } else { g.to_string() }; let _ = writeln!(r, "| {n} | {secs} | {g} | {u} | {d} |"); say(&format!("    乱れ {g}")); }
-            Err(e) => { let _ = writeln!(r, "| {n} | 失敗: {e} |"); }
+            Err(e) => { let e = explain(&e); let _ = writeln!(r, "| {n} | 失敗: {e} |"); say(&format!("    失敗: {e}")); }
         }
     }
     r += "\n## 強制終了したときの動作\n\n";
@@ -228,7 +238,7 @@ pub fn listen(a: &Args) -> std::result::Result<(), String> {
     let mic = pick_mic(a.get("--mic")).ok_or("マイクが見つかりません")?;
     println!("マイク: {}\n15秒録音します。次のように話してください。\n  1. ふつうの文を2つ  2. 「さしすせそ、はひふへほ」  3. 笑い声  4. ささやき声\n録音はこのフォルダの listen に保存されるだけで、送信しません。", mic.name);
     enter("Enterキーで開始: ");
-    let r = Recorder::start(&mic, STD_RAW, 15).map_err(|e| e.to_string())?;
+    let r = Recorder::start(&mic, STD_RAW, 15).map_err(|e| explain(&e))?;
     for i in (1..=15).rev() { print!("\r録音中… 残り{i:2}秒 "); let _ = std::io::stdout().flush(); sleep(Duration::from_secs(1)); }
     let x = r.stop().x;
     println!("\n録音レベル: {:.0} dB", 20.0 * rms(&x).max(1e-9).log10());
@@ -264,7 +274,7 @@ pub fn live(a: &Args) -> std::result::Result<(), String> {
     let c = Converter::voice(al, semitones(p), semitones(f)).map_err(|_| "変化が小さすぎて地声が出るため、開始しません")?;
     let mut outs = vec![s.cin];
     if a.has("--monitor") { outs.push(default(false, false).filter(|d| !is_virtual(&d.name)).ok_or("既定の再生機器が仮想ケーブルのため、モニターできません")?); }
-    let e = Engine::start(Cfg { mic: s.mic, outs, mode: if a.has("--low") { LOW_RAW } else { STD_RAW }, fill: 2, cushion: 480, input: Input::Mic }, c).map_err(|e| e.to_string())?;
+    let e = Engine::start(Cfg { mic: s.mic, outs, mode: if a.has("--low") { LOW_RAW } else { STD_RAW }, fill: 2, cushion: 480, input: Input::Mic }, c).map_err(|e| explain(&e))?;
     println!("変換中: {} ピッチ{p:+} フォルマント{f:+}\n通話アプリの入力を「CABLE Output」にすると、変換した声が届きます。\n{}", al.name(), e.st.note.lock().unwrap());
     enter("Enterキーで終了: ");
     let st = e.stop();

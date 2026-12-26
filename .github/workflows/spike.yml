@@ -47,6 +47,17 @@ jobs:
           Import-Certificate vb.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
           Start-Process vb\VBCABLE_Setup_x64.exe -ArgumentList "-i","-h" -Wait
           Start-Sleep 8
+          # この使い捨て環境でだけ、録音の許可をONにする
+          foreach ($h in 'HKLM:','HKCU:') {
+            foreach ($k in 'microphone','microphone\NonPackaged') {
+              $p = "$h\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$k"
+              New-Item $p -Force -ErrorAction SilentlyContinue | Out-Null
+              Set-ItemProperty $p -Name Value -Value Allow -ErrorAction SilentlyContinue
+            }
+          }
+          Get-ChildItem vb | Format-Table Name, Length
+          reg query HKLM\SYSTEM\CurrentControlSet\Services /s /f "VBAudio" /k
+          reg query HKLM\SOFTWARE\VB-Audio /s
           Get-PnpDevice -Class AudioEndpoint | Format-Table Status, FriendlyName
       - name: Run on real Windows
         continue-on-error: true
