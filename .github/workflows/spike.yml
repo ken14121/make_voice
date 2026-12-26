@@ -65,6 +65,8 @@ jobs:
           ./pkg/voxloom-spike.exe devices --mic "CABLE Output"
           ./pkg/voxloom-spike.exe auto --mic "CABLE Output" --label ci-7168 --count 25 --secs 10 --kills 8 | Out-Null
           Get-Content result-ci-7168.md -Encoding utf8
+          # 外部アプリの測定方法の確認(ここでは外部アプリなしで、ケーブル入口をそのまま録音する)
+          '' | ./pkg/voxloom-spike.exe external --mic "CABLE Output" --out "CABLE Input" --count 10 --label ci
       - name: Run with smaller VB-CABLE latency
         continue-on-error: true
         run: |

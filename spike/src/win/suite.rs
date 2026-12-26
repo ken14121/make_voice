@@ -323,11 +323,14 @@ pub fn live(a: &Args) -> std::result::Result<(), String> {
 /// 他社製アプリの遅延を測る。ケーブル入口に合成音を入れ、既定の再生機器の音を録音する
 pub fn external(a: &Args) -> std::result::Result<(), String> {
     let s = devices(a)?;
-    let out = default(false, false).filter(|d| !is_virtual(&d.name)).ok_or("既定の再生機器が仮想ケーブルです")?;
+    let out = match a.get("--out") {
+        Some(p) => find(false, p).ok_or("--out の機器が見つかりません")?,
+        None => default(false, false).filter(|d| !is_virtual(&d.name)).ok_or("既定の再生機器が仮想ケーブルです。元の機器に戻してください")?,
+    };
     println!("測りたいアプリの 入力を「CABLE Output」、出力を「{}」にして、変換を開始してください。", out.name);
     enter("準備ができたらEnterキー: ");
     let gap = SR;
-    let n = 40;
+    let n = a.num("--count", 40.0) as usize;
     let rec = Recorder::start(&out, Mode { low: false, raw: false, loopback: true }, n + 5).map_err(|e| e.to_string())?;
     let e = Engine::start(Cfg { mic: s.mic, outs: vec![s.cin], mode: STD_RAW, fill: 1, cushion: 240, input: Input::Bursts { gap, ms: 300 } }, Converter::with(Source::TestTone)).map_err(|e| e.to_string())?;
     wait_sent(&e.st, n + 4, gap);
@@ -336,6 +339,7 @@ pub fn external(a: &Args) -> std::result::Result<(), String> {
     let sent = st.sent.lock().unwrap().clone();
     let v = measure::delays(&t, &sent[3.min(sent.len())..], gap, 300).1;
     let d = dist(v);
+    if d.n < n / 2 { return Err(format!("音を{}回しか検出できませんでした。アプリの入出力の設定と、変換が始まっているかを確認してください", d.n)); }
     let m = format!("外部アプリを含む合計: {}回、中央値 {:.1}ms、95% {:.1}ms、最大 {:.1}ms\n(自動測定の「変換なし・標準」を引いた値が、おおよそアプリ自体の遅延)\n", d.n, d.p50, d.p95, d.max);
     println!("{m}");
     std::fs::write(format!("result-external-{}.md", a.get("--label").unwrap_or("app")), m).map_err(|e| e.to_string())
