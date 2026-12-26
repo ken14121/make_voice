@@ -1,0 +1,56 @@
+name: spike
+on:
+  push:
+    paths: ["spike/**", ".github/workflows/spike.yml"]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: spike
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build
+        run: |
+          cargo test --release --locked -- --nocapture --test-threads=1
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Package
+        run: |
+          New-Item -ItemType Directory pkg | Out-Null
+          Copy-Item target/release/voxloom-spike.exe, dist/* pkg/
+          Get-FileHash pkg/voxloom-spike.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxloom-spike
+          path: spike/pkg
+          retention-days: 30
+      # 実機の代わりに、公式サイトのVB-CABLEをこの使い捨て環境に入れて全経路を動かす
+      - name: Install VB-CABLE (official site, unmodified)
+        continue-on-error: true
+        run: |
+          Start-Service audiosrv
+          Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip -OutFile vb.zip
+          Expand-Archive vb.zip vb
+          $cat = Get-ChildItem vb -Filter *win10*.cat | Select-Object -First 1
+          if (-not $cat) { $cat = Get-ChildItem vb -Filter *.cat | Select-Object -First 1 }
+          $sig = Get-AuthenticodeSignature $cat.FullName
+          $sig | Format-List Status, SignerCertificate
+          $sig.SignerCertificate | Export-Certificate -FilePath vb.cer | Out-Null
+          Import-Certificate vb.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          Start-Process vb\VBCABLE_Setup_x64.exe -ArgumentList "-i","-h" -Wait
+          Start-Sleep 8
+          Get-PnpDevice -Class AudioEndpoint | Format-Table Status, FriendlyName
+      - name: Run on real Windows
+        continue-on-error: true
+        run: |
+          ./pkg/voxloom-spike.exe devices --mic "CABLE Output"
+          ./pkg/voxloom-spike.exe auto --mic "CABLE Output" --label ci --count 40 --secs 10 --kills 5
+          Get-Content result-ci.md -Encoding utf8

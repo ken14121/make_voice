@@ -1,0 +1,13 @@
+target/
+node_modules/
+# 測定結果と録音は公開しない(機器名や声が含まれるため)
+result-*.md
+listen/
+*.wav
+# 許諾を得るまで、Beatriceの推論ライブラリとモデルは置かない
+beatrice.lib
+libbeatrice.a
+*.bin
+*.pth
+*.onnx
+*.safetensors
